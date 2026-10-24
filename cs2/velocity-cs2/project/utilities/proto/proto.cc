@@ -183,6 +183,21 @@ RepeatedPtrField<SubtickMoveStep>* BaseUsercmdPb::MutableSubtickMoves() {
 int BaseUsercmdPb::SubtickMovesSize() const {
   return this->m_subtick_moves.size();
 }
+bool BaseUsercmdPb::HasAnalogMovementSubticks() const {
+  const auto& moves = this->m_subtick_moves;
+  if (!moves.m_rep) {
+    return false;
+  }
+
+  for (auto i = 0; i < moves.size(); ++i) {
+    const auto step = ImplPtr<SubtickMoveStep>(moves.m_rep->elements[i]);
+    if (step && (step->m_has_bits.Test(0x8u) ||
+                 step->m_has_bits.Test(0x10u))) {
+      return true;
+    }
+  }
+  return false;
+}
 SubtickMoveStep* BaseUsercmdPb::MutableSubtickMoves(int i) {
   return this->m_subtick_moves.MutableAt(i);
 }

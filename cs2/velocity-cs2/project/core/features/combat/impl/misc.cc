@@ -11,6 +11,8 @@ module;
 
 module velocity;
 
+#include "utilities/math/movement_correction.h"
+
 import <cstddef>;
 import <filesystem>;
 import <limits>;
@@ -21,8 +23,9 @@ namespace features::combat {
 
 void Misc::Antiaim::OnCreateMove(systems::Input::Usercmd* cmd) {
   this->m_antiaim_active_ = false;
+  this->m_should_correct_ = false;
 
-  if (!settings::g_combat.m_antiaim.enabled.value) {
+  if (!cmd || !settings::g_combat.m_antiaim.enabled.value) {
     return;
   }
 
@@ -45,8 +48,16 @@ void Misc::Antiaim::OnCreateMove(systems::Input::Usercmd* cmd) {
   }
 
   const auto local = systems::g_local.Get();
+  if (!local.pawn || !local.is_alive || !cmd->csgo_user_cmd.HasBase()) {
+    return;
+  }
+
   const auto base = cmd->csgo_user_cmd.MutableBase();
-  const auto view_angles = systems::g_input.GetViewAngles();
+  const auto command_angles = base ? base->Viewangles() : nullptr;
+  if (!command_angles) {
+    return;
+  }
+
   const auto& ctx = g_shared.Ctx();
 
   if (cmd->buttons.value & cstypes::command_buttons::kInUse) {
@@ -62,7 +73,7 @@ void Misc::Antiaim::OnCreateMove(systems::Input::Usercmd* cmd) {
     }
   }
 
-  const auto move_type = memory::Read<int>(
+  const auto move_type = memory::Read<std::uint8_t>(
       local.pawn + SCHEMA("C_BaseEntity", "m_nActualMoveType"_hash));
   if (move_type == cstypes::move_type::kLadder ||
       move_type == cstypes::move_type::kNoclip) {
@@ -73,14 +84,33 @@ void Misc::Antiaim::OnCreateMove(systems::Input::Usercmd* cmd) {
     return;
   }
 
-  this->m_old_angles_ = view_angles;
-  this->m_antiaim_active_ = true;
+  this->m_old_angles_ = {command_angles->X(), command_angles->Y(),
+                        command_angles->Z()};
+  if (!std::isfinite(this->m_old_angles_.x) ||
+      !std::isfinite(this->m_old_angles_.y)) {
+    return;
+  }
 
   this->m_modified_angles_ = this->m_old_angles_;
   this->m_modified_angles_.x = this->GetPitch(this->m_old_angles_.x);
   this->m_modified_angles_.y = this->GetYaw(this->m_old_angles_, local);
+  if (!std::isfinite(this->m_modified_angles_.x) ||
+      !std::isfinite(this->m_modified_angles_.y)) {
+    return;
+  }
+
+  const auto quantize = addresses::globals::cvar
+                            ? CONVAR("sv_quantize_movement_input")
+                            : nullptr;
+  const auto quantized = !quantize || quantize->Get<bool>();
+  this->m_modified_angles_.y = movement_correction::CompatibleYaw(
+      this->m_old_angles_.y, this->m_modified_angles_.y, quantized);
+  if (quantized) {
+    this->m_indicator_yaw_ = this->m_modified_angles_.y;
+  }
 
   math::helpers::NormalizeAngles(this->m_modified_angles_);
+  this->m_antiaim_active_ = true;
 
   base->MutableViewangles()->SetX(this->m_modified_angles_.x);
   base->MutableViewangles()->SetY(this->m_modified_angles_.y);
@@ -454,59 +484,45 @@ void Misc::Antiaim::CorrectMovement(systems::Input::Usercmd* cmd) {
     return;
   }
 
-  math::Vector3 new_forward{}, new_left{};
-  math::helpers::AngleVectorsLeft(this->m_modified_angles_, &new_forward,
-                                  &new_left, nullptr);
+  const auto corrected = movement_correction::Rotate(
+      {forward_move, side_move},
+      this->m_modified_angles_.y - this->m_old_angles_.y);
+  base->SetForwardmove(corrected.forward);
+  base->SetLeftmove(corrected.left);
+}
 
-  math::Vector3 old_forward{}, old_left{};
-  math::helpers::AngleVectorsLeft(this->m_old_angles_, &old_forward, &old_left,
-                                  nullptr);
-
-  new_forward.z = 0.0f;
-  new_left.z = 0.0f;
-  old_forward.z = 0.0f;
-  old_left.z = 0.0f;
-  new_forward.Normalize();
-  new_left.Normalize();
-  old_forward.Normalize();
-  old_left.Normalize();
-
-  const auto intent = old_forward * forward_move + old_left * -side_move;
-  const auto intent_len = intent.Length();
-
-  if (intent_len == 0.0f) {
+void Misc::Antiaim::FinalizeMovement(systems::Input::Usercmd* cmd) const {
+  if (!this->m_antiaim_active_ || !cmd || !cmd->csgo_user_cmd.HasBase()) {
     return;
   }
 
-  const auto intent_dir = intent / intent_len;
-  const auto corrected_forward = new_forward.Dot(intent_dir) * intent_len;
-  const auto corrected_side = -new_left.Dot(intent_dir) * intent_len;
-
-  base->SetForwardmove(std::clamp(corrected_forward, -1.0f, 1.0f));
-  base->SetLeftmove(std::clamp(corrected_side, -1.0f, 1.0f));
-
-  if (systems::g_prediction.Pre().flags & cstypes::entity_flags::kOnGround) {
-    auto buttons = cmd->buttons.value;
-    buttons &=
-        ~static_cast<std::uintptr_t>(cstypes::command_buttons::kInForward |
-                                     cstypes::command_buttons::kInBack |
-                                     cstypes::command_buttons::kInMoveleft |
-                                     cstypes::command_buttons::kInMoveright);
-
-    if (base->Forwardmove() > 0.0f) {
-      buttons |= cstypes::command_buttons::kInForward;
-    } else if (base->Forwardmove() < 0.0f) {
-      buttons |= cstypes::command_buttons::kInBack;
-    }
-
-    if (base->Leftmove() > 0.0f) {
-      buttons |= cstypes::command_buttons::kInMoveleft;
-    } else if (base->Leftmove() < 0.0f) {
-      buttons |= cstypes::command_buttons::kInMoveright;
-    }
-
-    cmd->buttons.value = buttons;
+  const auto base = cmd->csgo_user_cmd.MutableBase();
+  if (!base) {
+    return;
   }
+
+  // Keep the physical keys available to strafers and peek assistance. Only
+  // translate the button state after those features have finished, in air too.
+  auto buttons = cmd->buttons.value;
+  buttons &=
+      ~static_cast<std::uintptr_t>(cstypes::command_buttons::kInForward |
+                                   cstypes::command_buttons::kInBack |
+                                   cstypes::command_buttons::kInMoveleft |
+                                   cstypes::command_buttons::kInMoveright);
+
+  if (base->Forwardmove() > 0.0f) {
+    buttons |= cstypes::command_buttons::kInForward;
+  } else if (base->Forwardmove() < 0.0f) {
+    buttons |= cstypes::command_buttons::kInBack;
+  }
+
+  if (base->Leftmove() > 0.0f) {
+    buttons |= cstypes::command_buttons::kInMoveleft;
+  } else if (base->Leftmove() < 0.0f) {
+    buttons |= cstypes::command_buttons::kInMoveright;
+  }
+
+  cmd->buttons.value = buttons;
 }
 
 bool Misc::Antiaim::IsNearLadder(std::uintptr_t local_pawn) const {

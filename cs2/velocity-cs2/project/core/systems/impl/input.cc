@@ -40,22 +40,8 @@ void Input::Apply() {
     return;
   }
 
-  auto has_move_subticks = [](proto::BaseUsercmdPb* base_cmd) {
-    for (auto i = 0; i < base_cmd->SubtickMovesSize(); ++i) {
-      proto::SubtickMoveStep* step = base_cmd->MutableSubtickMoves(i);
-      if (!step) continue;
-
-      if (step->m_has_bits.Test(0x8) || step->m_has_bits.Test(0x10))
-        return true;
-
-      if (step->m_has_bits.Test(0x1)) return true;
-    }
-
-    return false;
-  };
-
   diag::SetExceptionPhase("input apply: subtick movement");
-  if (!has_move_subticks(base)) {
+  if (!base->HasAnalogMovementSubticks()) {
     const auto movement_services =
         local.pawn ? memory::Read<std::uintptr_t>(
                          local.pawn +

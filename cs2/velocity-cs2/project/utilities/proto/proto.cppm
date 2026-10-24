@@ -205,6 +205,7 @@ struct BaseUsercmdPb {
   [[nodiscard]] const RepeatedPtrField<SubtickMoveStep>& SubtickMoves() const;
   [[nodiscard]] RepeatedPtrField<SubtickMoveStep>* MutableSubtickMoves();
   [[nodiscard]] int SubtickMovesSize() const;
+  [[nodiscard]] bool HasAnalogMovementSubticks() const;
   [[nodiscard]] SubtickMoveStep* MutableSubtickMoves(int i);
 
   void SetLegacyCommandNumber(std::int32_t v);

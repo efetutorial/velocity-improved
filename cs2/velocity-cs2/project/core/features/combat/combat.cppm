@@ -302,11 +302,11 @@ class Misc {
   class Antiaim {
    public:
     void OnCreateMove(systems::Input::Usercmd* cmd);
+    void FinalizeMovement(systems::Input::Usercmd* cmd) const;
     void OnRender(xdraw::draw_list& draw_list) const;
 
     [[nodiscard]] bool HasModifiedAngles() const {
-      return this->m_should_correct_ ||
-             this->m_modified_angles_.y != this->m_old_angles_.y;
+      return this->m_antiaim_active_;
     }
     [[nodiscard]] const math::Vector3& GetModifiedAngles() const {
       return this->m_modified_angles_;

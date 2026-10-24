@@ -11,6 +11,8 @@ module;
 
 module velocity;
 
+#include "utilities/math/movement_correction.h"
+
 import <cstddef>;
 import <filesystem>;
 import <limits>;
@@ -246,6 +248,12 @@ void TestStrafer::QuantizedPath(systems::Input::Usercmd* cmd) {
     return;
   }
 
+  const auto command_move = combat::movement_correction::Input{
+      base->Forwardmove(), base->Leftmove()};
+  if (command_move.forward == 0.0f && command_move.left == 0.0f) {
+    return;
+  }
+
   if (speed_2d < kMinStrafeSpeed) {
     return;
   }
@@ -263,7 +271,9 @@ void TestStrafer::QuantizedPath(systems::Input::Usercmd* cmd) {
 
   const auto base_yaw_offset = std::atan2f(-player_move.y, player_move.x) *
                                (180.0f / std::numbers::pi_v<float>);
-  auto target_yaw = command_yaw + base_yaw_offset;
+  // Keyboard intent follows the player's camera. The command may already
+  // face backwards for anti-aim, with its movement axes rotated to match.
+  auto target_yaw = systems::g_input.GetViewAngles().y + base_yaw_offset;
   math::helpers::NormalizeAngle(target_yaw);
 
   const auto sub_frame =
@@ -282,7 +292,8 @@ void TestStrafer::QuantizedPath(systems::Input::Usercmd* cmd) {
         RefAirStrafer(sim_vx, sim_vy, target_yaw, sub_frame, entry_side,
                       sv_maxspeed, sv_airaccelerate, sv_air_max_wishspeed);
 
-    auto target_view_yaw = wishdir_yaw - base_yaw_offset;
+    auto target_view_yaw = combat::movement_correction::ViewYawForDirection(
+        command_move, wishdir_yaw);
     math::helpers::NormalizeAngle(target_view_yaw);
 
     auto yaw_delta = target_view_yaw - acc_yaw;
